@@ -1,0 +1,382 @@
+{
+  "name": "10A - AI Daily Operations Dashboard",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "tags": [
+    {
+      "name": "portfolio"
+    },
+    {
+      "name": "ai-automation"
+    },
+    {
+      "name": "10A"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "REPLACE_WITH_YOUR_N8N_INSTANCE_ID"
+  },
+  "nodes": [
+    {
+      "id": "d52a33e2-b789-4b66-a019-36f16b62fd2b",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -800,
+        176
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      },
+      "notes": "Runs Monday–Friday at 8:00 AM. Change timezone in Settings > Workflow Settings."
+    },
+    {
+      "id": "556a6eee-7011-4db1-a235-3d72ab0a8b3d",
+      "name": "Gmail - Get Emails",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        -544,
+        176
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      },
+      "parameters": {
+        "operation": "getAll",
+        "limit": 20,
+        "filters": {
+          "q": "newer_than:1d is:unread -category:promotions -category:social"
+        }
+      },
+      "notes": "SETUP: Connect Gmail OAuth2 credential. Pulls unread emails from last 24h, excluding promotions and social."
+    },
+    {
+      "id": "93fdaf34-c0e5-4cad-adea-94f404c2b7f2",
+      "name": "Google Calendar - Today",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        -272,
+        176
+      ],
+      "executeOnce": true,
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "REPLACE_WITH_GCAL_CREDENTIAL_ID",
+          "name": "Google Calendar account"
+        }
+      },
+      "parameters": {
+        "operation": "getAll",
+        "calendar": {
+          "__rl": true,
+          "value": "YOUR_EMAIL@gmail.com",
+          "mode": "list",
+          "cachedResultName": "YOUR_EMAIL@gmail.com"
+        },
+        "returnAll": true,
+        "timeMin": "={{ $now.startOf('day').toISO() }}",
+        "timeMax": "={{ $now.endOf('day').toISO() }}",
+        "options": {}
+      },
+      "notes": "SETUP: Connect Google Calendar OAuth2. Change calendar value to YOUR_EMAIL@gmail.com."
+    },
+    {
+      "id": "9b7a9b46-912c-46e2-a1e5-737b75deaf12",
+      "name": "Google Sheets - Open Tasks",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -16,
+        176
+      ],
+      "executeOnce": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Tasks"
+        },
+        "options": {}
+      },
+      "notes": "SETUP: Replace SPREADSHEET_ID with your Google Sheet ID (from URL). Sheet must have columns: Task Name | Status | Priority | Due Date"
+    },
+    {
+      "id": "bc51d9b9-1ce7-4261-82e7-02c4b030c6b4",
+      "name": "Code - Build Dashboard Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        176
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ── SAFE FETCH ────────────────────────────────────────────\nconst emailItems = $('Gmail - Get Emails').all() || [];\nconst calItems = $('Google Calendar - Today').all() || [];\nconst sheetItems = $('Google Sheets - Open Tasks').all() || [];\n\nif (emailItems.length === 0 && sheetItems.length === 0) {\n  return [{\n    json: {\n      generated_at: new Date().toISOString(),\n      error: 'No data retrieved. Check credentials.',\n      email_count: 0,\n      meeting_count: 0,\n      task_count: 0,\n      emails: [],\n      meetings: [],\n      tasks: []\n    }\n  }];\n}\n\n// ── EMAILS ────────────────────────────────────────────────\nconst emails = emailItems.map(item => ({\n  subject: item.json.Subject || item.json.subject || '(No Subject)',\n  from: item.json.From || item.json.from || '',\n  snippet: item.json.snippet || '',\n  tier: (item.json.labels || []).some(l => l.name === 'STARRED')\n    ? 'high'\n    : 'normal'\n}));\n\n// ── MEETINGS ──────────────────────────────────────────────\nconst meetings = calItems.map(item => ({\n  title: item.json.summary || 'Untitled',\n  start: item.json.start?.dateTime || '',\n  end: item.json.end?.dateTime || '',\n  attendee_count: (item.json.attendees || []).length,\n  has_external: (item.json.attendees || []).some(\n    attendee =>\n      attendee.email &&\n      !attendee.email.includes('YOUR_EMAIL@gmail.com')\n  )\n}));\n\n// ── TASKS ─────────────────────────────────────────────────\nconst today = new Date();\ntoday.setHours(0, 0, 0, 0);\n\nconst tasks = sheetItems\n  .filter(item => item.json['Task Name'])\n  .map(item => {\n    const due = item.json['Due Date'] || null;\n    const overdue_days = due\n      ? Math.max(0, Math.floor((today - new Date(due)) / 86400000))\n      : 0;\n    return {\n      task_name: item.json['Task Name'],\n      status: item.json.Status || 'Todo',\n      priority: item.json.Priority || 'Medium',\n      due_date: due,\n      overdue_days\n    };\n  });\n\n// Remove completed tasks\nconst activeTasks = tasks.filter(\n  task =>\n    (task.status || '').toLowerCase() !== 'done' &&\n    (task.status || '').toLowerCase() !== 'completed'\n);\n\n// ── RETURN ────────────────────────────────────────────────\nreturn [{\n  json: {\n    generated_at: new Date().toISOString(),\n    email_count: emails.length,\n    meeting_count: meetings.length,\n    task_count: activeTasks.length,\n    emails,\n    meetings,\n    tasks: activeTasks\n  }\n}];"
+      },
+      "notes": "Core engineering node. Merges all 3 sources. Computes overdue_days (math here, not in AI). Tags email tier. Filters completed tasks. AI receives clean structured JSON."
+    },
+    {
+      "id": "709fc01f-2ff5-4eda-bc4c-b43e36789c2e",
+      "name": "Groq - Prioritize Dashboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        496,
+        176
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_GROQ_AUTH_CREDENTIAL_ID",
+          "name": "Groq Bearer Auth"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model:\"llama-3.1-8b-instant\",temperature:0.2,max_tokens:1500,messages:[{role:\"system\",content:\"You are an elite Chief of Staff and Operations Advisor supporting a senior software engineer.\\n\\nYour role is NOT to summarize information.\\n\\nYour role is to identify what deserves attention TODAY.\\n\\nPRIORITIZATION FRAMEWORK\\n\\n1. Urgent tasks due today\\n2. High priority tasks due today\\n3. Security issues\\n4. Authentication issues\\n5. Payment or billing actions\\n6. Production releases\\n7. Deployments\\n8. Critical bugs\\n\\nTasks due today outrank future tasks. In Progress outranks Todo.\\n\\nEMAIL RULES - Treat as actionable: security alerts, authentication requests, GitHub verification, payment reminders. IGNORE: promotions, newsletters, bank marketing, cashback, loan offers, shopping.\\n\\nTASK RULES - High attention: Urgent, High priority, due today, In Progress, bugs, deployments. Low attention: learning tasks, resume updates, cleanup, refactoring.\\n\\nRISK RULES - Flag when: Urgent task due today, 3+ High/Urgent tasks due today, security email exists, payment reminder exists, production release pending.\\n\\nOUTPUT FORMAT - Return markdown only. No intro. No summary. No reasoning. No emojis. No JSON.\\n\\n## Executive Summary\\n2-3 executive sentences only.\\n\\n## Top 3 Priorities\\nEXACTLY 3 bullets. Highest impact first.\\n\\n## Critical Emails\\nOnly actionable emails. If none: - No critical email actions.\\n\\n## Meetings Requiring Preparation\\nOnly meetings needing prep. If none: - No meeting preparation required.\\n\\n## Operational Risks\\nOnly real risks. If none: - No significant operational risks detected.\\n\\n## Recommended Schedule\\n### Deep Work Block\\nOne focused block.\\n### Admin Block\\nOne admin block.\\n### Meeting Block\\nOne meeting prep block.\\n\\n## Safe To Defer\\nEXACTLY ONE task.\\n\\nSTRICT: Top 3 Priorities = exactly 3. Safe To Defer = exactly 1. Never repeat all tasks. Never repeat all emails. Focus on signal over noise.\"},{role:\"user\",content:JSON.stringify($json)}]}) }}",
+        "options": {}
+      },
+      "notes": "SETUP: Create Header Auth credential. Name: Authorization. Value: Bearer YOUR_GROQ_API_KEY. Free API key at console.groq.com"
+    },
+    {
+      "id": "ec3f21e6-56db-4ac4-8641-9a4993f00877",
+      "name": "Gmail - Send Dashboard",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        752,
+        176
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      },
+      "parameters": {
+        "operation": "send",
+        "sendTo": "={{ \"YOUR_EMAIL@gmail.com\" }}",
+        "subject": "={{ \"🚀 AI Operations Dashboard | \" + $now.toFormat(\"dd LLL yyyy\") }}",
+        "emailType": "html",
+        "message": "=<html>\n<body style=\"font-family:Arial,sans-serif;max-width:720px;margin:0 auto;padding:20px;background:#f4f6f9;color:#1f2937;\">\n\n<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 2px 10px rgba(0,0,0,0.08);\">\n\n<tr>\n<td style=\"background:#0f172a;padding:24px;\">\n<h1 style=\"margin:0;color:#ffffff;font-size:24px;\">🚀 AI Operations Dashboard</h1>\n<p style=\"margin:6px 0 0;color:#cbd5e1;font-size:13px;\">Daily Executive Briefing • {{ $now.toFormat('dd LLL yyyy') }}</p>\n</td>\n</tr>\n\n<tr>\n<td style=\"padding:18px;background:#f8fafc;border-bottom:1px solid #e5e7eb;\">\n<table width=\"100%\"><tr>\n<td align=\"center\"><div style=\"font-size:28px;font-weight:bold;color:#2563eb;\">{{ $('Code - Build Dashboard Payload').item.json.email_count }}</div><div style=\"font-size:12px;color:#64748b;\">Emails</div></td>\n<td align=\"center\"><div style=\"font-size:28px;font-weight:bold;color:#059669;\">{{ $('Code - Build Dashboard Payload').item.json.meeting_count }}</div><div style=\"font-size:12px;color:#64748b;\">Meetings</div></td>\n<td align=\"center\"><div style=\"font-size:28px;font-weight:bold;color:#dc2626;\">{{ $('Code - Build Dashboard Payload').item.json.task_count }}</div><div style=\"font-size:12px;color:#64748b;\">Tasks</div></td>\n</tr></table>\n</td>\n</tr>\n\n<tr>\n<td style=\"padding:24px;\">\n{{ $json.choices[0].message.content\n.replace(/## Executive Summary/g,'<h2 style=\"color:#0f172a;border-left:5px solid #3b82f6;padding-left:10px;\">📋 Executive Summary</h2>')\n.replace(/## Top 3 Priorities/g,'<h2 style=\"color:#0f172a;border-left:5px solid #ef4444;padding-left:10px;\">🔥 Top 3 Priorities</h2>')\n.replace(/## Critical Emails/g,'<h2 style=\"color:#0f172a;border-left:5px solid #f97316;padding-left:10px;\">📧 Critical Emails</h2>')\n.replace(/## Meetings Requiring Preparation/g,'<h2 style=\"color:#0f172a;border-left:5px solid #2563eb;padding-left:10px;\">📅 Meetings Requiring Preparation</h2>')\n.replace(/## Operational Risks/g,'<h2 style=\"color:#0f172a;border-left:5px solid #dc2626;padding-left:10px;\">🚨 Operational Risks</h2>')\n.replace(/## Recommended Schedule/g,'<h2 style=\"color:#0f172a;border-left:5px solid #10b981;padding-left:10px;\">⏰ Recommended Schedule</h2>')\n.replace(/## Safe To Defer/g,'<h2 style=\"color:#0f172a;border-left:5px solid #8b5cf6;padding-left:10px;\">🧊 Safe To Defer</h2>')\n.replace(/\\n/g,'<br>') }}\n</td>\n</tr>\n\n<tr>\n<td style=\"background:#fff7ed;padding:18px;border-top:1px solid #fed7aa;\">\n<h3 style=\"margin-top:0;color:#9a3412;\">⚡ Quick Actions</h3>\n<p style=\"font-family:monospace;font-size:13px;line-height:2;color:#7c2d12;\">defer: [task name]<br>done: [task name]<br>escalate: [task name]</p>\n<p style=\"font-size:11px;color:#92400e;margin-top:10px;\">Reply with an action command to trigger follow-up automations.</p>\n</td>\n</tr>\n\n</table>\n\n<p style=\"text-align:center;color:#94a3b8;font-size:11px;margin-top:16px;\">Generated by AI Operations Dashboard • Powered by n8n + Groq</p>\n\n</body>\n</html>",
+        "options": {}
+      },
+      "notes": "SETUP: Replace YOUR_EMAIL@gmail.com in sendTo. Email Type is set to HTML."
+    },
+    {
+      "id": "3dacf7f5-ae45-41b8-9909-ee0bb6776353",
+      "name": "Append row in sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        976,
+        176
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      },
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Dashboard Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $now.toFormat('dd LLL yyyy') }}",
+            "Emails": "={{ $('Code - Build Dashboard Payload').item.json.email_count }}",
+            "Meetings": "={{ $('Code - Build Dashboard Payload').item.json.meeting_count }}",
+            "Tasks": "={{ $('Code - Build Dashboard Payload').item.json.task_count }}",
+            "Briefing": "={{ $('Groq - Prioritize Dashboard').item.json.choices[0].message.content.slice(0,500) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Emails",
+              "displayName": "Emails",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Meetings",
+              "displayName": "Meetings",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Tasks",
+              "displayName": "Tasks",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Briefing",
+              "displayName": "Briefing",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "notes": "SETUP: Create a Dashboard Log tab in your Google Sheet with headers: Date | Emails | Meetings | Tasks | Briefing"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Get Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Get Emails": {
+      "main": [
+        [
+          {
+            "node": "Google Calendar - Today",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Calendar - Today": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Open Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Open Tasks": {
+      "main": [
+        [
+          {
+            "node": "Code - Build Dashboard Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Build Dashboard Payload": {
+      "main": [
+        [
+          {
+            "node": "Groq - Prioritize Dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq - Prioritize Dashboard": {
+      "main": [
+        [
+          {
+            "node": "Gmail - Send Dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send Dashboard": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}
